@@ -1,0 +1,14 @@
+{
+  "name": "claude-codex-pair",
+  "description": "Claude Code and Codex consult each other and hand each other work inside one repository.",
+  "owner": {
+    "name": "stormaref"
+  },
+  "plugins": [
+    {
+      "name": "pair",
+      "source": "./plugins/pair",
+      "description": "Claude Code and Codex consult each other and hand each other work inside one repository."
+    }
+  ]
+}

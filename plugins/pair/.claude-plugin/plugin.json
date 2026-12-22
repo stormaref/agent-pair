@@ -1,0 +1,10 @@
+{
+  "name": "pair",
+  "version": "0.1.0",
+  "description": "Claude Code and Codex consult each other and hand each other work inside one repository.",
+  "author": {
+    "name": "stormaref"
+  },
+  "repository": "https://github.com/stormaref/claude-codex-pair",
+  "license": "MIT"
+}
