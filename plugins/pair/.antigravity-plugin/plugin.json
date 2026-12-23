@@ -1,0 +1,16 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "pair",
+  "displayName": "Pair",
+  "version": "0.1.0",
+  "description": "Claude Code, Codex, and Antigravity consult each other and hand each other work inside one repository.",
+  "author": {
+    "name": "stormaref"
+  },
+  "repository": "https://github.com/stormaref/agent-pair",
+  "license": "MIT",
+  "suggestedPrompts": [
+    "Pair with Codex: review this design and try to break it",
+    "Ask Claude for a second opinion on this plan"
+  ]
+}

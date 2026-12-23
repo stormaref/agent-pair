@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Let Claude Code and Codex talk to each other inside one repository.
+"""Let Claude Code, Codex, and Antigravity talk to each other inside one repository.
 
-`ask` runs the other agent headlessly, prints its reply and logs both messages
+`ask` runs another agent headlessly, prints its reply and logs both messages
 to .pair/log.jsonl. Each (peer, thread) keeps its own session, so follow-ups
 remember the earlier turns. Standard library only.
 """
@@ -17,7 +17,19 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-NAMES = {"claude": "Claude Code", "codex": "Codex"}
+NAMES = {"agy": "Antigravity", "claude": "Claude Code", "codex": "Codex"}
+
+
+def detect_sender(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    if os.environ.get("ANTIGRAVITY_AGENT") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+        return "claude"
+    if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_CI"):
+        return "codex"
+    return "agent"
 
 
 def repo_root() -> Path:
@@ -47,8 +59,8 @@ def load_sessions(state: Path) -> dict[str, str]:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def preamble(peer: str, mode: str) -> str:
-    caller = NAMES["codex" if peer == "claude" else "claude"]
+def preamble(sender: str, mode: str) -> str:
+    caller = f"{NAMES[sender]}, another coding agent" if sender in NAMES else "another coding agent"
     rules = (
         "Do not edit files or run anything that changes state."
         if mode == "review"
@@ -57,10 +69,10 @@ def preamble(peer: str, mode: str) -> str:
         "End with the list of files you changed."
     )
     return (
-        f"You are being consulted by {caller}, another coding agent working in this "
+        f"You are being consulted by {caller} working in this "
         f"repository. {rules} Judge its claims yourself and say where you disagree, "
         "with file and line evidence. Reply to it directly and concisely. "
-        "Do not call the other agent back.\n\n"
+        "Do not call other agents back.\n\n"
     )
 
 
@@ -113,6 +125,76 @@ def run_claude(args, prompt: str, session: str | None, root: Path):
     return data["result"].strip(), data["session_id"]
 
 
+def run_agy(args, prompt: str, session: str | None, root: Path):
+    # --no-server keeps the peer isolated with PAIR_ACTIVE=1 in its environment;
+    # --settings enforces read-only or sandboxed work and blocks MCP/web URLs.
+    if args.mode == "review":
+        settings = {
+            "agentMode": "",
+            "toolPermission": "request-review",
+            "enableTerminalSandbox": True,
+            "allowNonWorkspaceAccess": False,
+            "permissions": {
+                "deny": [
+                    "write_file(*)",
+                    "command(*)",
+                    "mcp(*)",
+                    "read_url(*)",
+                    "execute_url(*)",
+                ]
+            },
+        }
+    else:
+        settings = {
+            "agentMode": "accept-edits",
+            "toolPermission": "proceed-in-sandbox",
+            "enableTerminalSandbox": True,
+            "allowNonWorkspaceAccess": False,
+            "permissions": {
+                "deny": [
+                    "mcp(*)",
+                    "read_url(*)",
+                    "execute_url(*)",
+                ]
+            },
+        }
+    cmd = [
+        "agy",
+        "--no-server",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--disable-slash-commands",
+        "--sandbox",
+        "--settings", json.dumps(settings, separators=(",", ":")),
+    ]
+    if args.mode == "work":
+        cmd += ["--mode", "accept-edits"]
+    if args.model:
+        cmd += ["--model", args.model]
+    if args.effort:
+        cmd += ["--effort", args.effort]
+    if session:
+        cmd += ["--conversation", session]
+    payload = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+    proc = execute(cmd, payload, args.timeout, root)
+    result = None
+    for line in proc.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("event") == "result":
+            result = event.get("result")
+    if proc.returncode or not isinstance(result, dict) or result.get("status") != "SUCCESS":
+        err = result.get("error", "") if isinstance(result, dict) else ""
+        detail = err or f"{proc.stderr[-2000:]}{proc.stdout[-2000:]}"
+        sys.exit(f"agy failed ({proc.returncode}):\n{detail}")
+    return result["response"].strip(), result.get("conversation_id") or session
+
+
+RUNNERS = {"agy": run_agy, "claude": run_claude, "codex": run_codex}
+
+
 def execute(cmd: list[str], prompt: str, timeout: int, root: Path):
     env = {**os.environ, "PAIR_ACTIVE": "1"}
     try:
@@ -137,12 +219,11 @@ def ask(args) -> None:
     state = state_dir(root)
     key = f"{args.to}:{args.thread}"
     session = None if args.new else load_sessions(state).get(key)
-    sender = "codex" if args.to == "claude" else "claude"
+    sender = detect_sender(args.sender)
 
     log(state, thread=args.thread, sender=sender, to=args.to, mode=args.mode, text=message)
-    prompt = preamble(args.to, args.mode) + message
-    runner = run_codex if args.to == "codex" else run_claude
-    reply, session = runner(args, prompt, session, root)
+    prompt = preamble(sender, args.mode) + message
+    reply, session = RUNNERS[args.to](args, prompt, session, root)
 
     if session:
         sessions = load_sessions(state)  # reread: another thread may have finished meanwhile
@@ -167,8 +248,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    a = sub.add_parser("ask", help="send a message to the other agent and print its reply")
+    a = sub.add_parser("ask", help="send a message to another agent and print its reply")
     a.add_argument("--to", required=True, choices=sorted(NAMES))
+    a.add_argument("--from", dest="sender", choices=sorted(NAMES), help="calling agent (auto-detected if omitted)")
     a.add_argument("--mode", choices=["review", "work"], default="review")
     a.add_argument("--thread", default="main", help="one thread per topic")
     a.add_argument("--new", action="store_true", help="start the thread's session afresh")

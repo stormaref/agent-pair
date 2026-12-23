@@ -1,6 +1,6 @@
 {
-  "name": "claude-codex-pair",
-  "description": "Claude Code and Codex consult each other and hand each other work inside one repository.",
+  "name": "agent-pair",
+  "description": "Claude Code, Codex, and Antigravity consult each other and hand each other work inside one repository.",
   "owner": {
     "name": "stormaref"
   },
@@ -8,7 +8,7 @@
     {
       "name": "pair",
       "source": "./plugins/pair",
-      "description": "Claude Code and Codex consult each other and hand each other work inside one repository."
+      "description": "Claude Code, Codex, and Antigravity consult each other and hand each other work inside one repository."
     }
   ]
 }
