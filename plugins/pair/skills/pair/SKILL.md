@@ -23,7 +23,7 @@ another agent, not yourself.
 | Option | Meaning |
 |---|---|
 | `--mode review` (default) | peer reads only |
-| `--mode work` | peer may edit files in the repository (Claude as peer cannot run commands that need approval, so run its checks yourself; Codex and Antigravity run commands inside their workspace sandbox without network) |
+| `--mode work` | peer may edit files in the repository (Claude as peer cannot run commands that need approval, so run its checks yourself; Codex and Antigravity run commands inside their workspace sandbox without network when supported) |
 | `--thread NAME` | one topic per thread; the peer remembers earlier turns in it |
 | `--new` | forget the thread's session and start over |
 | `--from NAME` | calling agent (`claude`, `codex`, `agy`); auto-detected from environment if omitted |

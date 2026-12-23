@@ -13,8 +13,8 @@ both sides in your project. No server, daemon or polling.
 
 ## Requirements
 
-At least two of the `claude`, `codex`, and `agy` CLIs installed and signed in,
-and Python 3.9+.
+At least two of the `claude`, `codex`, and `agy` (1.6.0+) CLIs installed and
+signed in, and Python 3.9+.
 
 ## Install
 
@@ -59,12 +59,14 @@ The conversation is kept in `.pair/` inside your project, which git ignores.
   (Anthropic, OpenAI, or Google) under your own account, and each call uses
   your quota.
 - A consulted Claude gets no MCP servers. A consulted Antigravity denies MCP
-  servers and web URL access, and runs isolated with `--no-server` inside its
-  terminal sandbox. A consulted Codex still loads the MCP servers in your Codex
-  config.
+  servers and web URL access, clears session `permissions.allow`, and runs
+  isolated with `--no-server` and `--sandbox` (on hosts where the terminal
+  sandbox is supported; otherwise `proceed-in-sandbox` falls back to
+  `request-review` and soft-denies commands in headless mode). A consulted
+  Codex still loads the MCP servers in your Codex config.
 - A consulted Claude in `work` mode can edit files but cannot run commands that
   need approval. Codex and Antigravity in `work` mode can edit files and run
-  sandboxed commands without network access.
+  sandboxed commands without network access (when their sandbox is available).
 - When Codex or Antigravity is the caller, it has to run the command outside
   its sandbox so it can reach the peer CLI.
 - A consulted agent cannot call back, so agents cannot loop.

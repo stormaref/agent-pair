@@ -2,8 +2,8 @@
 """Let Claude Code, Codex, and Antigravity talk to each other inside one repository.
 
 `ask` runs another agent headlessly, prints its reply and logs both messages
-to .pair/log.jsonl. Each (peer, thread) keeps its own session, so follow-ups
-remember the earlier turns. Standard library only.
+to .pair/log.jsonl. Each (sender, peer, thread) keeps its own session, so
+follow-ups remember the earlier turns. Standard library only.
 """
 
 from __future__ import annotations
@@ -14,10 +14,28 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+
 NAMES = {"agy": "Antigravity", "claude": "Claude Code", "codex": "Codex"}
+
+STRIP_ENV_EXACT = {
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "CODEX_CI",
+}
+STRIP_ENV_PREFIXES = ("ANTIGRAVITY_",)
 
 
 def detect_sender(explicit: str | None) -> str:
@@ -48,15 +66,44 @@ def state_dir(root: Path) -> Path:
     return path
 
 
+@contextmanager
+def state_lock(state: Path):
+    if fcntl is None:
+        yield
+        return
+    with (state / ".lock").open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def log(state: Path, **entry: str) -> None:
     entry = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}
-    with (state / "log.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with state_lock(state):
+        with (state / "log.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def load_sessions(state: Path) -> dict[str, str]:
     path = state / "sessions.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def save_session(state: Path, key: str, session: str) -> None:
+    path = state / "sessions.json"
+    with state_lock(state):
+        sessions = load_sessions(state)
+        sessions[key] = session
+        fd, tmp = tempfile.mkstemp(dir=state, prefix=".sessions.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(sessions, indent=2) + "\n")
+            os.replace(tmp, path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
 
 
 def preamble(sender: str, mode: str) -> str:
@@ -135,13 +182,14 @@ def run_agy(args, prompt: str, session: str | None, root: Path):
             "enableTerminalSandbox": True,
             "allowNonWorkspaceAccess": False,
             "permissions": {
+                "allow": [],
                 "deny": [
                     "write_file(*)",
                     "command(*)",
                     "mcp(*)",
                     "read_url(*)",
                     "execute_url(*)",
-                ]
+                ],
             },
         }
     else:
@@ -151,11 +199,12 @@ def run_agy(args, prompt: str, session: str | None, root: Path):
             "enableTerminalSandbox": True,
             "allowNonWorkspaceAccess": False,
             "permissions": {
+                "allow": [],
                 "deny": [
                     "mcp(*)",
                     "read_url(*)",
                     "execute_url(*)",
-                ]
+                ],
             },
         }
     cmd = [
@@ -196,7 +245,12 @@ RUNNERS = {"agy": run_agy, "claude": run_claude, "codex": run_codex}
 
 
 def execute(cmd: list[str], prompt: str, timeout: int, root: Path):
-    env = {**os.environ, "PAIR_ACTIVE": "1"}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in STRIP_ENV_EXACT and not k.startswith(STRIP_ENV_PREFIXES)
+    }
+    env["PAIR_ACTIVE"] = "1"
     try:
         return subprocess.run(
             cmd, input=prompt, capture_output=True, text=True,
@@ -211,24 +265,25 @@ def execute(cmd: list[str], prompt: str, timeout: int, root: Path):
 def ask(args) -> None:
     if os.environ.get("PAIR_ACTIVE"):
         sys.exit("refusing: you are already answering a peer. Just reply in your final message.")
+    sender = detect_sender(args.sender)
+    if sender == args.to:
+        sys.exit(f"refusing: cannot pair {sender} with itself (pick another --to)")
     message = sys.stdin.read() if args.message in (None, "-") else args.message
     if not message.strip():
         sys.exit("empty message")
 
     root = repo_root()
     state = state_dir(root)
-    key = f"{args.to}:{args.thread}"
-    session = None if args.new else load_sessions(state).get(key)
-    sender = detect_sender(args.sender)
+    key = f"{sender}:{args.to}:{args.thread}"
+    with state_lock(state):
+        session = None if args.new else load_sessions(state).get(key)
 
     log(state, thread=args.thread, sender=sender, to=args.to, mode=args.mode, text=message)
     prompt = preamble(sender, args.mode) + message
     reply, session = RUNNERS[args.to](args, prompt, session, root)
 
     if session:
-        sessions = load_sessions(state)  # reread: another thread may have finished meanwhile
-        sessions[key] = session
-        (state / "sessions.json").write_text(json.dumps(sessions, indent=2) + "\n")
+        save_session(state, key, session)
     log(state, thread=args.thread, sender=args.to, to=sender, mode=args.mode, text=reply)
     print(reply)
 
